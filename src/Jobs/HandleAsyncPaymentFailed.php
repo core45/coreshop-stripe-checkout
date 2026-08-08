@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Core45\StripeCheckout\Jobs;
 
 use App\Models\Order;
-use App\Notifications\AsyncPaymentFailedNotification;
 use Core45\Payments\Events\PaymentFailed;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -13,7 +12,6 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Notification;
 use Spatie\WebhookClient\Models\WebhookCall;
 
 /**
@@ -99,11 +97,5 @@ class HandleAsyncPaymentFailed implements ShouldQueue
             'client_notified' => true,
         ]);
 
-        // Optionally notify customer about the failed payment
-        // Uncomment and create notification if needed:
-        // if ($order->contact_email) {
-        //     Notification::route('mail', $order->contact_email)
-        //         ->notify(new AsyncPaymentFailedNotification($order));
-        // }
     }
 }
