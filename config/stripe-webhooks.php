@@ -1,5 +1,13 @@
 <?php
 
+declare(strict_types=1);
+
+use Core45\StripeCheckout\Jobs\HandleAsyncPaymentFailed;
+use Core45\StripeCheckout\Jobs\HandleAsyncPaymentSucceeded;
+use Core45\StripeCheckout\Jobs\HandleCheckoutSessionCompleted;
+use Spatie\StripeWebhooks\StripeWebhookProfile;
+use Spatie\WebhookClient\Models\WebhookCall;
+
 return [
     /*
      * Stripe will sign each webhook using a secret. You can find the used secret at the
@@ -23,21 +31,21 @@ return [
      */
     'jobs' => [
         // Single purchase checkout events
-        'checkout_session_completed' => \Core45\StripeCheckout\Jobs\HandleCheckoutSessionCompleted::class,
-        'checkout_session_async_payment_succeeded' => \Core45\StripeCheckout\Jobs\HandleAsyncPaymentSucceeded::class,
-        'checkout_session_async_payment_failed' => \Core45\StripeCheckout\Jobs\HandleAsyncPaymentFailed::class,
+        'checkout_session_completed' => HandleCheckoutSessionCompleted::class,
+        'checkout_session_async_payment_succeeded' => HandleAsyncPaymentSucceeded::class,
+        'checkout_session_async_payment_failed' => HandleAsyncPaymentFailed::class,
     ],
 
     /*
      * The classname of the model to be used. The class should equal or extend
      * Spatie\WebhookClient\Models\WebhookCall.
      */
-    'model' => \Spatie\WebhookClient\Models\WebhookCall::class,
+    'model' => WebhookCall::class,
 
     /**
      * This class determines if the webhook call should be stored and processed.
      */
-    'profile' => \Spatie\StripeWebhooks\StripeWebhookProfile::class,
+    'profile' => StripeWebhookProfile::class,
 
     /*
      * Specify a connection and or a queue to process the webhooks
