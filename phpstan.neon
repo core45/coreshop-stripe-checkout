@@ -1,0 +1,14 @@
+parameters:
+
+    paths:
+        - src/
+
+    level: 7
+
+    # This package depends on the Coreshop kernel by design (App\Models\Order,
+    # App\Services\StockService and friends) — the `coreshop-` prefix declares it.
+    # Analysing the package in isolation therefore needs the host autoloader, which is
+    # why the host phpstan.neon includes packages/*/src while these live in the
+    # monorepo. This file is what each package repo will use once they are split out
+    # in Phase 4, together with a dev requirement on the host or a stub set.
+    treatPhpDocTypesAsCertain: false

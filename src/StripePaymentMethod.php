@@ -1,0 +1,210 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Core45\StripeCheckout;
+
+use App\Models\Order;
+use App\Models\OrderItem;
+use Core45\Payments\AbstractPaymentMethod;
+use Core45\Payments\Contracts\ProcessablePaymentMethodInterface;
+use Core45\Payments\Enums\PaymentMethodId;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Stripe\Exception\ApiErrorException as StripeApiErrorException;
+use Stripe\StripeClient;
+
+/**
+ * Stripe payment method.
+ *
+ * International payment gateway supporting multiple payment methods
+ * including cards, Klarna, PayPal, Sofort, and P24 through Stripe Checkout.
+ */
+final class StripePaymentMethod extends AbstractPaymentMethod implements ProcessablePaymentMethodInterface
+{
+    public function getId(): int
+    {
+        return PaymentMethodId::Stripe->value;
+    }
+
+    public function getName(): string
+    {
+        return __('On-line by Stripe');
+    }
+
+    public function getRemarks(): string
+    {
+        return __('Pay with Stripe by credit card or Apple Pay, Klarna etc.');
+    }
+
+    public function isOnline(): bool
+    {
+        return true;
+    }
+
+    public function requiresExternalRedirect(): bool
+    {
+        return true;
+    }
+
+    /**
+     * The Stripe Checkout payment method types to offer.
+     *
+     * Read through the registry's merged settings rather than straight from
+     * config('payment-methods.…'), so the package's own default applies when the host
+     * has no entry for this ID, and a host entry still overrides it per key.
+     *
+     * @return array<string>
+     */
+    public function getMethods(): array
+    {
+        /** @var array<string> $methods */
+        $methods = $this->getConfig()['stripe_methods'] ?? ['card'];
+
+        return $methods;
+    }
+
+    public function processPayment(Order $order): RedirectResponse
+    {
+        try {
+            $stripe = new StripeClient(config('cashier.secret'));
+
+            $order->load('normalItems');
+
+            $orderedProducts = [];
+            $itemCurrency = 'eur';
+            /** @var OrderItem $item */
+            foreach ($order->normalItems as $item) {
+                $itemCurrency = strtolower((string) $item->currency);
+                $orderedProducts[] = [
+                    'price_data' => [
+                        'currency' => $itemCurrency,
+                        'product_data' => [
+                            'name' => (string) $item->item_name,
+                            'description' => Str::words((string) $item->item_name, 20),
+                        ],
+                        'unit_amount' => (int) $item->unit_price,
+                    ],
+                    'quantity' => (int) $item->quantity,
+                ];
+            }
+
+            $sessionParams = [
+                'payment_method_types' => $this->getMethods(),
+                'customer_email' => $order->contact_email,
+                'client_reference_id' => $order->uuid,
+                'metadata' => [
+                    'order_id' => $order->id,
+                    'user_id' => auth()->id() ?? 0,
+                ],
+                'locale' => app()->getLocale(),
+                'line_items' => [$orderedProducts],
+                'mode' => 'payment',
+                'success_url' => route('payment.success').'?session_id={CHECKOUT_SESSION_ID}',
+                'cancel_url' => route('payment.cancel'),
+            ];
+
+            $discountAmount = $this->getVoucherDiscount($order);
+            if ($discountAmount > 0) {
+                $voucherName = Str::limit($order->discount['voucher']['name'] ?? 'Voucher', 40, '');
+                $coupon = $stripe->coupons->create([
+                    'amount_off' => $discountAmount,
+                    'currency' => $itemCurrency,
+                    'duration' => 'once',
+                    'name' => $voucherName,
+                ]);
+                $sessionParams['discounts'] = [['coupon' => $coupon->id]];
+            }
+
+            $stripeSession = $stripe->checkout->sessions->create($sessionParams);
+
+            $order->payment_intent_id = $stripeSession->payment_intent;
+            $order->save();
+
+            return new RedirectResponse($stripeSession->url);
+        } catch (\Exception $e) {
+            return $this->handleError($e, 'StripePaymentMethod->processPayment', $order);
+        }
+    }
+
+    /**
+     * Identify a customer returning from Stripe Checkout.
+     *
+     * Stripe appends `?session_id={CHECKOUT_SESSION_ID}` to the success URL, and the
+     * order reference is only obtainable by asking Stripe what that session was for.
+     * That lookup used to live in the host's PaymentController as a private method,
+     * which meant the monolith kept Stripe-specific code and this package could not be
+     * removed cleanly. The shared return controller now asks the registry, and the
+     * registry asks each active method in turn.
+     *
+     * Reading config('cashier.secret') is a config read, not a code dependency: Cashier
+     * stays in the host because it owns its subscription tables.
+     */
+    public function resolveOrderFromReturn(Request $request): ?Order
+    {
+        $sessionId = $request->query('session_id');
+
+        if (!is_string($sessionId) || $sessionId === '') {
+            return null;
+        }
+
+        try {
+            $stripe = new StripeClient(config('cashier.secret'));
+            $session = $stripe->checkout->sessions->retrieve($sessionId);
+        } catch (\Exception $e) {
+            Log::warning('Failed to retrieve Stripe session', [
+                'session_id' => $sessionId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        if (!$session->client_reference_id) {
+            return null;
+        }
+
+        return Order::query()->where('uuid', $session->client_reference_id)->first();
+    }
+
+    /**
+     * Extract Stripe-specific error details for the payment error log.
+     *
+     * Previously inlined in AbstractPaymentMethod::handleError(), which forced
+     * the shared base class to import stripe/stripe-php. The array shape is
+     * unchanged so existing log consumers keep working.
+     *
+     * @return array<string, mixed>
+     */
+    protected function extractGatewayErrorData(\Exception $e): array
+    {
+        if (!$e instanceof StripeApiErrorException) {
+            return [];
+        }
+
+        $stripeError = $e->getError();
+
+        return [
+            'stripe' => [
+                'http_status' => $e->getHttpStatus(),
+                'stripe_code' => $stripeError?->code,
+                'decline_code' => $stripeError?->decline_code,
+                'error_type' => $stripeError?->type,
+                'error_message' => $stripeError?->message,
+                'param' => $stripeError?->param,
+                'request_id' => $e->getRequestId(),
+            ],
+        ];
+    }
+
+    private function getVoucherDiscount(Order $order): int
+    {
+        if (!is_array($order->discount)) {
+            return 0;
+        }
+
+        return (int) ($order->discount['voucherDiscount'] ?? 0);
+    }
+}
