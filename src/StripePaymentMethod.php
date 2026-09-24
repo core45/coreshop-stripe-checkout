@@ -106,9 +106,11 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
                 'cancel_url' => route('payment.cancel'),
             ];
 
-            $discountAmount = $this->getVoucherDiscount($order);
+            // The line items are full-price order items, so every discount already in
+            // orders.total must reach Stripe as the coupon, or the customer pays it twice.
+            $discountAmount = $this->getVoucherDiscount($order) + $this->getLoyaltyPointsDiscount($order);
             if ($discountAmount > 0) {
-                $voucherName = Str::limit($order->discount['voucher']['name'] ?? 'Voucher', 40, '');
+                $voucherName = Str::limit($order->discount['voucher']['name'] ?? 'Loyalty points', 40, '');
                 $coupon = $stripe->coupons->create([
                     'amount_off' => $discountAmount,
                     'currency' => $itemCurrency,
@@ -206,5 +208,14 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
         }
 
         return (int) ($order->discount['voucherDiscount'] ?? 0);
+    }
+
+    private function getLoyaltyPointsDiscount(Order $order): int
+    {
+        if (!is_array($order->discount)) {
+            return 0;
+        }
+
+        return (int) ($order->discount['loyaltyPointsDiscount'] ?? 0);
     }
 }
