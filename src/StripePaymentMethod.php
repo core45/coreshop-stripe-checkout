@@ -110,12 +110,11 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
             // orders.total must reach Stripe as the coupon, or the customer pays it twice.
             $discountAmount = $this->getVoucherDiscount($order) + $this->getLoyaltyPointsDiscount($order);
             if ($discountAmount > 0) {
-                $voucherName = Str::limit($order->discount['voucher']['name'] ?? 'Loyalty points', 40, '');
                 $coupon = $stripe->coupons->create([
                     'amount_off' => $discountAmount,
                     'currency' => $itemCurrency,
                     'duration' => 'once',
-                    'name' => $voucherName,
+                    'name' => $this->getCouponName($order),
                 ]);
                 $sessionParams['discounts'] = [['coupon' => $coupon->id]];
             }
@@ -199,6 +198,27 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
                 'request_id' => $e->getRequestId(),
             ],
         ];
+    }
+
+    /**
+     * The Stripe coupon name shown at checkout for the discount(s) actually applied: the
+     * voucher's own name, the translated "Loyalty points" label, or both combined when the
+     * order used a voucher and points together - each is Str::limit()'d to Stripe's max coupon
+     * name length exactly as before.
+     */
+    private function getCouponName(Order $order): string
+    {
+        $voucherName = is_array($order->discount) ? ($order->discount['voucher']['name'] ?? null) : null;
+        $hasVoucherName = is_string($voucherName) && $voucherName !== '';
+        $hasLoyaltyPoints = $this->getLoyaltyPointsDiscount($order) > 0;
+
+        $name = match (true) {
+            $hasVoucherName && $hasLoyaltyPoints => $voucherName.' + '.__('Loyalty points'),
+            $hasVoucherName => $voucherName,
+            default => __('Loyalty points'),
+        };
+
+        return Str::limit($name, 40, '');
     }
 
     private function getVoucherDiscount(Order $order): int
