@@ -135,10 +135,8 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
      *
      * Stripe appends `?session_id={CHECKOUT_SESSION_ID}` to the success URL, and the
      * order reference is only obtainable by asking Stripe what that session was for.
-     * That lookup used to live in the host's PaymentController as a private method,
-     * which meant the monolith kept Stripe-specific code and this package could not be
-     * removed cleanly. The shared return controller now asks the registry, and the
-     * registry asks each active method in turn.
+     * The shared return controller asks the registry, and the registry asks each
+     * active method in turn, so the host carries no Stripe-specific return code.
      *
      * Reading config('cashier.secret') is a config read, not a code dependency: Cashier
      * stays in the host because it owns its subscription tables.

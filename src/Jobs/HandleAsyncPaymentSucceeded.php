@@ -82,7 +82,7 @@ class HandleAsyncPaymentSucceeded implements ShouldQueue
         // The idempotency guard, stock deduction and status decision that used to live
         // here are all inside MarkOrderAsPaid now, shared with every other gateway.
         // Async Stripe orders also gain the payment-received notification, which this
-        // path never sent (Phase 1 §4.3(a)).
+        // path never sent.
         $confirmed = app(MarkOrderAsPaid::class)->handle($order, 'stripe', [
             'payment_gateway_statement' => $statementData !== false ? $statementData : null,
         ]);

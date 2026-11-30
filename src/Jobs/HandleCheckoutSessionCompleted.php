@@ -103,7 +103,7 @@ class HandleCheckoutSessionCompleted implements ShouldQueue
         // The idempotency guard and the status decision now live in the shared action.
         // Two deliberate changes come with it: this path now deducts stock (it never
         // did, which left the reservation held on every instant Stripe payment), and it
-        // now sends the payment-received notification (Phase 1 §4.3(a)).
+        // now sends the payment-received notification.
         $confirmed = app(MarkOrderAsPaid::class)->handle($order, 'stripe', [
             'payment_gateway_statement' => $statementData !== false ? $statementData : null,
         ]);

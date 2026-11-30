@@ -10,5 +10,5 @@ parameters:
     # Analysing the package in isolation therefore needs the host autoloader, which is
     # why the host phpstan.neon includes packages/*/src while these live in the
     # monorepo. This file is what each package repo will use once they are split out
-    # in Phase 4, together with a dev requirement on the host or a stub set.
+    # later, together with a dev requirement on the host or a stub set.
     treatPhpDocTypesAsCertain: false

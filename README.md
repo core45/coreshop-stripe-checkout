@@ -1,6 +1,6 @@
 # core45/coreshop-stripe-checkout
 
-Stripe Checkout **one-time payments** for Coreshop (payment method ID 9).
+Stripe Checkout **one-time payments** for Coreshop (payment method ID 9, `PaymentMethodId::Stripe`).
 
 ## What is in scope, and what deliberately is not
 
@@ -10,9 +10,8 @@ Stripe Checkout **one-time payments** for Coreshop (payment method ID 9).
 | The three `checkout.session.*` webhook jobs | The `OrphanedStripeProducts` Filament page |
 | `config/stripe-webhooks.php` and the `webhook/single_purchase` route | Wallet express checkout: `WalletPaymentController`, `WalletPaymentButton`, `resources/js/wallet-payment.js` |
 
-Cashier owns its tables, and the wallet flow is welded into the checkout DTOs and
-`OrderCreator`. Splitting either would be a much larger change than this plan, and it
-buys nothing today.
+Cashier owns its own tables, and the wallet flow is tied into the host's checkout code, so
+neither is part of this package.
 
 ## Credentials
 
@@ -21,8 +20,9 @@ Cashier stays in the host and a second copy of the same secret would be a liabil
 rather than a decoupling. That is a config read, not a code dependency.
 
 Concretely, that means the Stripe API keys live in the host's Cashier config
-(`vendor/laravel/cashier/config/cashier.php`, unpublished in this app), which reads
-`STRIPE_KEY` and `STRIPE_SECRET` from the host's `.env`. This package does not add or
+(`config/cashier.php`, or Cashier's own defaults when unpublished), which reads
+`STRIPE_KEY` and `STRIPE_SECRET` from the host's `.env`. Use test-mode keys
+(`sk_test_...`) for sandbox work and live keys only in production. This package does not add or
 read its own API-key env vars.
 
 ## Installation
@@ -72,6 +72,76 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
   marked as paid`) — grep for it to confirm a job actually ran, not just that the call
   was stored.
 
+## How a payment flows
+
+1. `StripePaymentMethod::processPayment()` builds one Checkout line item per
+   `normalItems` row of the order (`item_name`, `unit_price` in minor units, `quantity`,
+   lower-cased item currency, default `eur`) and creates a Checkout session in
+   `payment` mode with `client_reference_id` = order UUID, `customer_email`, the
+   application locale, and `metadata` `order_id` / `user_id` (0 for guests).
+2. Voucher and loyalty-point discounts already included in `orders.total` are sent as a
+   one-time Stripe coupon (`amount_off`), so the customer is not charged twice.
+3. The session's `payment_intent` is stored in `orders.payment_intent_id` and the
+   customer is redirected to Stripe. `success_url` is the host's `payment.success` route
+   plus `?session_id={CHECKOUT_SESSION_ID}`; `cancel_url` is `payment.cancel`.
+4. Payment is confirmed only by the signed webhook, never by the success redirect. The
+   three jobs find the order by `client_reference_id`:
+   - `checkout.session.completed`: if `payment_status` is `paid` runs `MarkOrderAsPaid`
+     (gateway `stripe`: deducts stock, sends the payment-received notification, is
+     idempotent). Any other status is logged as pending and left for the async events.
+   - `checkout.session.async_payment_succeeded`: runs `MarkOrderAsPaid` the same way.
+   - `checkout.session.async_payment_failed`: stores a failure statement on the order,
+     fires `PaymentFailed` (the core listener releases the stock reservation) and adds
+     an order history entry `payment_failed`.
+   Missing session data, missing `client_reference_id` or an unknown order is logged and
+   the job returns without changing anything. The Stripe session summary is saved in
+   `orders.payment_gateway_statement` as JSON.
+5. Failures in session creation go through `handleError()`, which adds Stripe error
+   details (HTTP status, code, decline code, request id) to the payment error log.
+
+There is no refund support in this package.
+
+### Payment method types
+
+`config('stripe-checkout.methods')` defaults to `['card']` and is registered as the
+`stripe_methods` setting of the registry. A host entry for ID 9 in
+`config/payment-methods.php` overrides it, for example
+`'stripe_methods' => ['card', 'klarna', 'p24']` (example values; each type must be
+enabled in the Stripe account and supported for the order currency). The list is sent as
+`payment_method_types`.
+
+### Host duties
+
+- Named routes `payment.success` and `payment.cancel`.
+- An `App\Models\Order` with `uuid`, `contact_email`, `payment_intent_id`,
+  `payment_gateway_statement`, a `normalItems` relation and `history()`.
+- The CSRF exemption described under Routes, and a queue worker if webhook jobs are queued.
+- Cashier installed and configured (see Credentials).
+
+## Local testing
+
+Use Stripe test keys and the Stripe CLI: `stripe listen --forward-to
+https://<your-host>/webhook/single_purchase` prints a signing secret for that session;
+put it in `STRIPE_SINGLE_PURCHESE_WEBHOOK_SECRET`. `stripe trigger
+checkout.session.completed` sends a synthetic event that has no matching order, which
+logs `Order not found` and proves routing and signature checks work.
+
+## Troubleshooting
+
+- Webhook returns 419: the CSRF exemption is missing (see Routes).
+- Webhook returns 400/403: wrong `STRIPE_SINGLE_PURCHESE_WEBHOOK_SECRET` for that
+  endpoint (each endpoint and each CLI listener has its own secret).
+- Call stored in `webhook_calls` but order not paid: the queue worker is not running, or
+  the log shows `Order not found` / `missing client_reference_id`.
+- Payment shows pending: the method is asynchronous; the order is confirmed by
+  `checkout.session.async_payment_succeeded`, so that event must be enabled.
+
+## Privacy
+
+Sent to Stripe: item names, prices and quantities, the customer's contact email, the
+order UUID and id, the user id (0 for guests) and the locale. The webhook payload's
+customer email is copied into `payment_gateway_statement`.
+
 ## Stripe dashboard setup
 
 - Register the endpoint `https://<your-domain>/webhook/single_purchase`. The URI is
@@ -93,11 +163,9 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
 ## The return seam
 
 Stripe appends `?session_id={CHECKOUT_SESSION_ID}` to its success URL, and turning that
-into an order requires calling Stripe. That lookup used to be a private method on the
-host's `PaymentController`, which meant the monolith retained Stripe-specific code and
-this package could never be removed cleanly.
-
-It is now `StripePaymentMethod::resolveOrderFromReturn()`. The shared return controller
+into an order requires calling Stripe. The lookup is
+`StripePaymentMethod::resolveOrderFromReturn()`, so the host carries no Stripe-specific
+return code. The shared return controller
 asks `PaymentMethodRegistry::resolveOrderFromReturn()`, which asks each active method in
 turn and takes the first non-null answer. Methods that cannot identify a return request
 inherit the base class's `null` and never shadow one that can.
@@ -111,9 +179,7 @@ payments. Gate the *method* via the registry's `active` flag instead.
 
 The CSRF exemption for `/webhook/single_purchase` stays in the host's
 `bootstrap/app.php`: that except-list is built inside the `withMiddleware` closure and a
-package cannot append to it. Verified present in this repo at
-`bootstrap/app.php`'s `validateCsrfTokens(except: [...])` call. A fresh host that lacks
-this entry must add `'/webhook/single_purchase'` to that except-list, or every webhook
+package cannot append to it. A host that lacks this entry must add `'/webhook/single_purchase'` to that except-list, or every webhook
 delivery is rejected by CSRF validation before it reaches the package.
 
 ## Configuration

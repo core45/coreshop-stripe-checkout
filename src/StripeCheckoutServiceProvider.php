@@ -59,9 +59,8 @@ final class StripeCheckoutServiceProvider extends ServiceProvider
         // gateway then silently fails to confirm payments. Gate the METHOD, not the ROUTE.
         //
         // Route::stripeWebhooks() is the macro spatie/laravel-stripe-webhooks registers.
-        // The URI is kept byte-identical to the host's previous registration so the
-        // endpoint configured in the Stripe dashboard keeps working. The matching CSRF
-        // exemption for '/webhook/single_purchase' stays in the host's bootstrap/app.php:
+        // The URI is fixed, so the endpoint registered in the Stripe dashboard stays
+        // stable. The matching CSRF exemption for '/webhook/single_purchase' stays in the host's bootstrap/app.php:
         // a package cannot append to the validateCsrfTokens(except:) list, which is built
         // inside the withMiddleware closure.
         Route::stripeWebhooks('webhook/single_purchase');
