@@ -76,7 +76,7 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
 
 1. `StripePaymentMethod::processPayment()` builds one Checkout line item per
    `normalItems` row of the order (`item_name`, `unit_price` in minor units, `quantity`,
-   lower-cased item currency, default `eur`) and creates a Checkout session in
+   lower-cased item currency; every item must carry a currency) and creates a Checkout session in
    `payment` mode with `client_reference_id` = order UUID, `customer_email`, the
    application locale, and `metadata` `order_id` / `user_id` (0 for guests).
 2. Voucher and loyalty-point discounts already included in `orders.total` are sent as a
