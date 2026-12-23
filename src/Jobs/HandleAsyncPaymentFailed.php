@@ -6,6 +6,7 @@ namespace Core45\StripeCheckout\Jobs;
 
 use App\Models\Order;
 use Core45\Payments\Events\PaymentFailed;
+use Core45\StripeCheckout\StripePaymentMethod;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -62,6 +63,17 @@ class HandleAsyncPaymentFailed implements ShouldQueue
             Log::error('Stripe webhook: Order not found for failed async payment', [
                 'webhook_id' => $this->webhookCall->id,
                 'order_uuid' => $orderUuid,
+                'session_id' => $session['id'] ?? 'unknown',
+            ]);
+
+            return;
+        }
+
+        if (!app(StripePaymentMethod::class)->isSessionOf($order, $session)) {
+            Log::warning('Stripe webhook: failed checkout session was not opened for this order, order not changed', [
+                'webhook_id' => $this->webhookCall->id,
+                'order_id' => $order->id,
+                'order_uuid' => $order->uuid,
                 'session_id' => $session['id'] ?? 'unknown',
             ]);
 

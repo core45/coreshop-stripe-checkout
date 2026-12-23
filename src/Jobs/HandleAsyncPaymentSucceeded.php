@@ -6,6 +6,7 @@ namespace Core45\StripeCheckout\Jobs;
 
 use App\Models\Order;
 use Core45\Payments\Actions\MarkOrderAsPaid;
+use Core45\StripeCheckout\StripePaymentMethod;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -63,6 +64,34 @@ class HandleAsyncPaymentSucceeded implements ShouldQueue
                 'webhook_id' => $this->webhookCall->id,
                 'order_uuid' => $orderUuid,
                 'session_id' => $session['id'] ?? 'unknown',
+            ]);
+
+            return;
+        }
+
+        $stripeMethod = app(StripePaymentMethod::class);
+
+        if (!$stripeMethod->isSessionOf($order, $session)) {
+            Log::critical('Stripe webhook: checkout session of an async payment was not opened for this order, order not changed', [
+                'webhook_id' => $this->webhookCall->id,
+                'order_id' => $order->id,
+                'order_uuid' => $order->uuid,
+                'session_id' => $session['id'] ?? 'unknown',
+            ]);
+
+            return;
+        }
+
+        // Not for a paid order: its lines may have been edited since, and Stripe repeats events.
+        if (!$order->paid && !$stripeMethod->isAmountOf($order, $session)) {
+            Log::critical('Stripe webhook: paid amount or currency of an async payment does not match the order, not marked paid', [
+                'webhook_id' => $this->webhookCall->id,
+                'order_id' => $order->id,
+                'order_uuid' => $order->uuid,
+                'session_id' => $session['id'] ?? 'unknown',
+                'payment_intent' => $session['payment_intent'] ?? null,
+                'amount_total' => $session['amount_total'] ?? null,
+                'currency' => $session['currency'] ?? null,
             ]);
 
             return;

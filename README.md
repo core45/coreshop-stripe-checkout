@@ -85,7 +85,8 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
    customer is redirected to Stripe. `success_url` is the host's `payment.success` route
    plus `?session_id={CHECKOUT_SESSION_ID}`; `cancel_url` is `payment.cancel`.
 4. Payment is confirmed only by the signed webhook, never by the success redirect. The
-   three jobs find the order by `client_reference_id`:
+   three jobs find the order by `client_reference_id`, and `metadata.order_id` has to be the
+   id of that order:
    - `checkout.session.completed`: if `payment_status` is `paid` runs `MarkOrderAsPaid`
      (gateway `stripe`: deducts stock, sends the payment-received notification, is
      idempotent). Any other status is logged as pending and left for the async events.
@@ -96,6 +97,12 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
    Missing session data, missing `client_reference_id` or an unknown order is logged and
    the job returns without changing anything. The Stripe session summary is saved in
    `orders.payment_gateway_statement` as JSON.
+
+   A paid session also has to have the amount and currency that `processPayment()` asks for:
+   the order lines minus the voucher and points discounts. A paid session that does not match,
+   for example because the order was edited while the customer was paying, marks nothing paid.
+   It is logged at `critical` level with the session and order ids: check it in the Stripe
+   dashboard, then accept or refund it by hand.
 5. Failures in session creation go through `handleError()`, which adds Stripe error
    details (HTTP status, code, decline code, request id) to the payment error log.
 
@@ -132,7 +139,8 @@ logs `Order not found` and proves routing and signature checks work.
 - Webhook returns 400/403: wrong `STRIPE_SINGLE_PURCHESE_WEBHOOK_SECRET` for that
   endpoint (each endpoint and each CLI listener has its own secret).
 - Call stored in `webhook_calls` but order not paid: the queue worker is not running, or
-  the log shows `Order not found` / `missing client_reference_id`.
+  the log shows `Order not found`, `missing client_reference_id`, `was not opened for this
+  order` or `does not match the order`.
 - Payment shows pending: the method is asynchronous; the order is confirmed by
   `checkout.session.async_payment_succeeded`, so that event must be enabled.
 

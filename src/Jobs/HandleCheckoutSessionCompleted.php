@@ -6,6 +6,7 @@ namespace Core45\StripeCheckout\Jobs;
 
 use App\Models\Order;
 use Core45\Payments\Actions\MarkOrderAsPaid;
+use Core45\StripeCheckout\StripePaymentMethod;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -73,6 +74,26 @@ class HandleCheckoutSessionCompleted implements ShouldQueue
         // For delayed payments (bank transfers, etc.), status will be 'unpaid'
         $paymentStatus = $session['payment_status'] ?? 'unpaid';
 
+        if (!app(StripePaymentMethod::class)->isSessionOf($order, $session)) {
+            $message = 'Stripe webhook: checkout session was not opened for this order, order not changed';
+            $context = [
+                'webhook_id' => $this->webhookCall->id,
+                'order_id' => $order->id,
+                'order_uuid' => $order->uuid,
+                'session_id' => $session['id'] ?? 'unknown',
+                'payment_status' => $paymentStatus,
+            ];
+
+            // Critical only when money arrived: staff have to find out what it was paid for.
+            if ($paymentStatus === 'paid') {
+                Log::critical($message, $context);
+            } else {
+                Log::warning($message, $context);
+            }
+
+            return;
+        }
+
         if ($paymentStatus === 'paid') {
             $this->markOrderAsPaid($order, $session);
         } else {
@@ -90,6 +111,21 @@ class HandleCheckoutSessionCompleted implements ShouldQueue
      */
     private function markOrderAsPaid(Order $order, array $session): void
     {
+        // Not for a paid order: its lines may have been edited since, and Stripe repeats events.
+        if (!$order->paid && !app(StripePaymentMethod::class)->isAmountOf($order, $session)) {
+            Log::critical('Stripe webhook: paid amount or currency does not match the order, not marked paid', [
+                'webhook_id' => $this->webhookCall->id,
+                'order_id' => $order->id,
+                'order_uuid' => $order->uuid,
+                'session_id' => $session['id'] ?? 'unknown',
+                'payment_intent' => $session['payment_intent'] ?? null,
+                'amount_total' => $session['amount_total'] ?? null,
+                'currency' => $session['currency'] ?? null,
+            ]);
+
+            return;
+        }
+
         $statementData = json_encode([
             'stripe_session_id' => $session['id'] ?? null,
             'payment_intent' => $session['payment_intent'] ?? null,

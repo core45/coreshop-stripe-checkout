@@ -165,7 +165,68 @@ final class StripePaymentMethod extends AbstractPaymentMethod implements Process
             return null;
         }
 
-        return Order::query()->where('uuid', $session->client_reference_id)->first();
+        $order = Order::query()->where('uuid', $session->client_reference_id)->first();
+
+        if ($order && !$this->isSessionOf($order, $session->toArray())) {
+            Log::warning('Stripe return: the checkout session was not opened for this order', [
+                'session_id' => $sessionId,
+                'order_id' => $order->id,
+            ]);
+
+            return null;
+        }
+
+        return $order;
+    }
+
+    /**
+     * Whether processPayment() opened this Checkout session for the order.
+     *
+     * The order is looked up by `client_reference_id`, and `metadata.order_id` has to name the
+     * same order. Every session of processPayment() carries both.
+     *
+     * @param  array<string, mixed>  $session
+     */
+    public function isSessionOf(Order $order, array $session): bool
+    {
+        $orderId = $session['metadata']['order_id'] ?? null;
+
+        return is_scalar($orderId) && (string) $orderId === (string) $order->getKey();
+    }
+
+    /**
+     * Whether a Checkout session asks for the amount that processPayment() asks for this order.
+     *
+     * Compared with the order lines and discounts, not with orders.total, because these are what
+     * the customer is charged for: in a shop with net prices the lines carry no tax. Both sides
+     * are in the unit that `unit_amount` was sent in, so every currency compares the same way.
+     *
+     * @param  array<string, mixed>  $session
+     */
+    public function isAmountOf(Order $order, array $session): bool
+    {
+        // With Adaptive Pricing, API versions before 2025-03-31 put the currency of the customer
+        // in the session, and the currency of the shop in this field.
+        $conversion = $session['currency_conversion'] ?? null;
+        $amount = $conversion['amount_total'] ?? $session['amount_total'] ?? null;
+        $currency = $conversion['source_currency'] ?? $session['currency'] ?? null;
+
+        return is_int($amount)
+            && $amount === $this->getChargedAmount($order)
+            && is_string($currency)
+            && strtolower($currency) === strtolower((string) $order->normalItems->last()?->currency);
+    }
+
+    private function getChargedAmount(Order $order): int
+    {
+        $amount = 0;
+
+        /** @var OrderItem $item */
+        foreach ($order->normalItems as $item) {
+            $amount += (int) $item->unit_price * (int) $item->quantity;
+        }
+
+        return max(0, $amount - $this->getVoucherDiscount($order) - $this->getLoyaltyPointsDiscount($order));
     }
 
     /**
