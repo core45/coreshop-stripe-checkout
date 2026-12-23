@@ -93,7 +93,7 @@ above. Of the two, this package's own code only reads `config('cashier.secret')`
    - `checkout.session.async_payment_succeeded`: runs `MarkOrderAsPaid` the same way.
    - `checkout.session.async_payment_failed`: stores a failure statement on the order,
      fires `PaymentFailed` (the core listener releases the stock reservation) and adds
-     an order history entry `payment_failed`.
+     an order history entry `payment_failed`. An order that is already paid is not changed.
    Missing session data, missing `client_reference_id` or an unknown order is logged and
    the job returns without changing anything. The Stripe session summary is saved in
    `orders.payment_gateway_statement` as JSON.

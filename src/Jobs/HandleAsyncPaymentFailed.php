@@ -12,6 +12,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Spatie\WebhookClient\Models\WebhookCall;
 
@@ -89,20 +90,43 @@ class HandleAsyncPaymentFailed implements ShouldQueue
             'customer_email' => $session['customer_details']['email'] ?? null,
             'failed_at' => now()->toIso8601String(),
         ]);
-        $order->payment_gateway_statement = $statementData !== false ? $statementData : null;
-        $order->save();
+
+        // Decides on the locked row, as MarkOrderAsPaid does: a payment can be recorded while this
+        // job runs, and a failure changes nothing on a paid order.
+        $failed = DB::transaction(function () use ($order, $statementData): ?Order {
+            $locked = Order::query()->whereKey($order->getKey())->lockForUpdate()->first();
+
+            if (!$locked || $locked->paid) {
+                return null;
+            }
+
+            $locked->payment_gateway_statement = $statementData !== false ? $statementData : null;
+            $locked->save();
+
+            return $locked;
+        });
+
+        if (!$failed) {
+            Log::info('Stripe webhook: failed checkout session of an order that is already paid, order not changed', [
+                'order_uuid' => $order->uuid,
+                'session_id' => $session['id'] ?? 'unknown',
+            ]);
+
+            return;
+        }
 
         // Releasing the held stock reservation is the core listener's job now, shared
-        // with every other gateway's failure path.
-        event(new PaymentFailed($order, 'stripe', 'async_payment_failed'));
+        // with every other gateway's failure path. After the commit, because its listeners lock
+        // the order and may queue jobs.
+        event(new PaymentFailed($failed, 'stripe', 'async_payment_failed'));
 
         Log::warning('Stripe webhook: Async payment failed for order', [
-            'order_uuid' => $order->uuid,
+            'order_uuid' => $failed->uuid,
             'session_id' => $session['id'] ?? 'unknown',
         ]);
 
         // Add history entry
-        $order->history()->create([
+        $failed->history()->create([
             'event' => 'payment_failed',
             'details' => __('Async payment failed. Customer may need to retry payment.'),
             'user_id' => null,
